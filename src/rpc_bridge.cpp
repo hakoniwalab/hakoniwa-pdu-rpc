@@ -18,7 +18,8 @@ bool replace_header(PduData& pdu, Header& header)
     constexpr size_t base_off = HAKO_PDU_META_DATA_SIZE();
     constexpr size_t aligned_header_size = HAKO_ALIGN_SIZE(sizeof(WireHeader), HAKO_ALIGNMENT_SIZE);
     std::array<char, base_off + aligned_header_size> encoded_header;
-    if (pdu.size() < encoded_header.size()
+    // Only the scratch buffer needs alignment. A compact body may follow the header immediately.
+    if (pdu.size() < base_off + sizeof(WireHeader)
         || pdu.size() > static_cast<size_t>(std::numeric_limits<int>::max())) return false;
     HakoPduMetaDataType metadata{};
     std::memcpy(&metadata, pdu.data(), sizeof(metadata));
