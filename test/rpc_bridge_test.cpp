@@ -221,6 +221,34 @@ TEST_F(RpcBridgeTest, PreservesBodyAdjacentToHeaderInBothDirections)
     EXPECT_EQ(returned.body.status_code, 1u);
 }
 
+TEST_F(RpcBridgeTest, ForwardsCompactRequestWithoutStandalonePadding)
+{
+    server.request("Original", 17);
+    auto& pdu = server.requests.front().second.pdu;
+    constexpr auto size = HAKO_PDU_META_DATA_SIZE() + sizeof(Hako_ServiceRequestHeader) + 1;
+    pdu.resize(size);
+    HakoPduMetaDataType meta{};
+    std::memcpy(&meta, pdu.data(), sizeof(meta));
+    meta.total_size = meta.heap_off = size;
+    std::memcpy(pdu.data(), &meta, sizeof(meta));
+    pdu.back() = 0x42;
+    bridge.poll();
+    ASSERT_EQ(client.sent_packets.size(), 1u);
+    ASSERT_EQ(client.sent_packets.front().size(), size);
+    EXPECT_EQ(client.sent_packets.front().back(), 0x42);
+    EXPECT_EQ(client.calls.front().request_id, 101u);
+}
+
+TEST_F(RpcBridgeTest, RejectsTruncatedEmbeddedHeader)
+{
+    server.request("Original", 17);
+    server.requests.front().second.pdu.resize(HAKO_PDU_META_DATA_SIZE() + sizeof(Hako_ServiceRequestHeader) - 1);
+    bridge.poll();
+    EXPECT_TRUE(client.calls.empty());
+    ASSERT_EQ(server.replies.size(), 1u);
+    EXPECT_EQ(server.replies.front().header.result_code, HAKO_SERVICE_RESULT_CODE_ERROR);
+}
+
 TEST_F(RpcBridgeTest, RejectsDuplicateAndSerializesDifferentClients)
 {
     server.request("First", 17);
