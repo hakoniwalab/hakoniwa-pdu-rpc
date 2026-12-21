@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <atomic>
 #include <mutex>
+#include <nlohmann/json.hpp>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -44,13 +46,13 @@ public:
         stop();
     }
 
-    bool initialize()
+    bool initialize(const nlohmann::json* service_config = nullptr)
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (mux_) {
             return true;
         }
-        if (node_id_.empty() || impl_type_.empty() || service_config_path_.empty()
+        if (node_id_.empty() || impl_type_.empty() || (!service_config && service_config_path_.empty())
             || endpoint_mux_config_path_.empty() || delta_time_usec_ == 0) {
             return false;
         }
@@ -64,6 +66,11 @@ public:
         if (mux->expected_count() == 0) {
             (void)mux->close();
             return false;
+        }
+        if (service_config) {
+            service_config_ = *service_config;
+        } else {
+            service_config_.reset();
         }
         mux_ = std::move(mux);
         return true;
@@ -88,13 +95,15 @@ public:
     void stop()
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (mux_) {
+            (void)mux_->stop();
+        }
         for (auto& slot : slots_) {
             close_slot_(slot);
         }
         slots_.clear();
 
         if (mux_) {
-            (void)mux_->stop();
             (void)mux_->close();
             mux_.reset();
         }
@@ -108,16 +117,19 @@ public:
             return ServerEventType::NONE;
         }
 
-        accept_new_connections_();
         cleanup_disconnected_();
+        accept_new_connections_();
 
-        for (auto& slot : slots_) {
+        for (std::size_t i = 0; i < slots_.size(); ++i) {
+            const auto index = (next_slot_ + i) % slots_.size();
+            auto& slot = slots_[index];
             if (!slot.server) {
                 continue;
             }
             RpcRequest candidate;
             const auto event = slot.server->poll(candidate);
             if (event != ServerEventType::NONE) {
+                next_slot_ = (index + 1) % slots_.size();
                 request.connection_id = slot.connection_id;
                 request.request = std::move(candidate);
                 return event;
@@ -187,12 +199,14 @@ public:
 private:
     void accept_new_connections_()
     {
-        auto endpoints = mux_->take_endpoints();
+        // Install PDU definitions and receive/disconnect callbacks before TCP can deliver data.
+        auto endpoints = mux_->take_opened_endpoints();
         const auto capacity = mux_->expected_count();
         for (auto& endpoint_unique : endpoints) {
             if (!endpoint_unique) {
                 continue;
             }
+            cleanup_disconnected_();
             if (slots_.size() >= capacity) {
                 (void)endpoint_unique->stop();
                 (void)endpoint_unique->close();
@@ -219,11 +233,13 @@ private:
                 service_config_path_,
                 delta_time_usec_,
                 time_source_type_);
-            if (!slot.server->initialize_services(endpoint)
-                || !slot.server->start_all_services()) {
-                slot.server.reset();
-                (void)endpoint->stop();
-                (void)endpoint->close();
+            const bool initialized = service_config_
+                ? slot.server->initialize_services_from_config(endpoint, *service_config_)
+                : slot.server->initialize_services(endpoint);
+            if (!initialized || !slot.server->start_all_services()
+                || endpoint->start() != HAKO_PDU_ERR_OK
+                || endpoint->post_start() != HAKO_PDU_ERR_OK) {
+                close_slot_(slot);
                 continue;
             }
             slots_.push_back(std::move(slot));
@@ -234,7 +250,7 @@ private:
     {
         auto it = slots_.begin();
         while (it != slots_.end()) {
-            if (!it->disconnected || !it->disconnected->load()) {
+            if (!it->disconnected->load()) {
                 ++it;
                 continue;
             }
@@ -245,12 +261,14 @@ private:
 
     static void close_slot_(ConnectionSlot& slot)
     {
+        if (slot.endpoint) {
+            (void)slot.endpoint->stop();
+        }
         if (slot.server) {
             slot.server->stop_all_services();
             slot.server.reset();
         }
         if (slot.endpoint) {
-            (void)slot.endpoint->stop();
             (void)slot.endpoint->close();
             slot.endpoint.reset();
         }
@@ -262,7 +280,8 @@ private:
             slots_.begin(),
             slots_.end(),
             [connection_id](const ConnectionSlot& slot) {
-                return slot.connection_id == connection_id;
+                return slot.connection_id == connection_id
+                    && (!slot.disconnected || !slot.disconnected->load());
             });
         return it == slots_.end() ? nullptr : &*it;
     }
@@ -270,6 +289,7 @@ private:
     std::string node_id_;
     std::string impl_type_;
     std::string service_config_path_;
+    std::optional<nlohmann::json> service_config_;
     std::string endpoint_mux_config_path_;
     std::uint64_t delta_time_usec_{0};
     std::string time_source_type_;
@@ -277,6 +297,7 @@ private:
     mutable std::mutex mutex_;
     std::unique_ptr<hakoniwa::pdu::EndpointCommMultiplexer> mux_;
     std::vector<ConnectionSlot> slots_;
+    std::size_t next_slot_{0};
     std::uint64_t next_connection_id_{1};
     bool started_{false};
 };
@@ -303,6 +324,11 @@ RpcServicesMuxServer::~RpcServicesMuxServer() = default;
 bool RpcServicesMuxServer::initialize()
 {
     return impl_->initialize();
+}
+
+bool RpcServicesMuxServer::initialize(const nlohmann::json& service_config)
+{
+    return impl_->initialize(&service_config);
 }
 
 bool RpcServicesMuxServer::start()

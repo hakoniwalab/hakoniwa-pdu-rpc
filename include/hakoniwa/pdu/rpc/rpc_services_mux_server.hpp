@@ -35,6 +35,8 @@ public:
     RpcServicesMuxServer& operator=(const RpcServicesMuxServer&) = delete;
 
     bool initialize();
+    // A transport owner can supply just the services and clients exposed by this listener.
+    bool initialize(const nlohmann::json& service_config);
     bool start();
     void stop();
 

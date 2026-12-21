@@ -14,7 +14,7 @@
 
 namespace {
 constexpr const char* kAsset = "PduRpcShmServer";
-constexpr std::array<const char*, 2> kServices{"Service/Add", "Service/Add2"};
+constexpr std::array<const char*, 3> kServices{"Service/Add", "Service/Add2", "Service/Add3"};
 constexpr const char* kOpcodeService = "Service/Opcode";
 constexpr hako_time_t kDeltaUsec = 1000;
 constexpr Hako_int64 kInvalidRequest = -3000;
@@ -34,7 +34,7 @@ void stop_handler(int)
     keep_running = false;
 }
 
-bool send_response(int service_id, const PendingRequest& pending, int result_code)
+bool send_response(int service_id, const PendingRequest& pending, int result_code, Hako_int64 bias = 0)
 {
     char* response = nullptr;
     size_t response_size = 0;
@@ -48,7 +48,7 @@ bool send_response(int service_id, const PendingRequest& pending, int result_cod
         !hako::pdu::msgs::hako_srv_msgs::AddTwoIntsResponsePacket{}.pdu2cpp(response, out)) {
         return false;
     }
-    out.body.sum = pending.body.a + pending.body.b;
+    out.body.sum = pending.body.a + pending.body.b + bias;
     if (hako::pdu::msgs::hako_srv_msgs::AddTwoIntsResponsePacket{}.cpp2pdu(
             out, response, response_size) < 0 ||
         hako_asset_service_server_put_response(service_id, response, response_size) != 0) {
@@ -110,9 +110,11 @@ bool poll_opcode_service(int service_id)
 int main(int argc, char** argv)
 {
     std::cout << std::unitbuf;
-    const bool serve_opcode = argc == 3 && std::string_view(argv[2]) == "request-body-offset";
+    const bool serve_bridge = argc == 3 && std::string_view(argv[2]) == "bridge";
+    const bool serve_opcode = serve_bridge || (argc == 3 && std::string_view(argv[2]) == "request-body-offset");
+    const std::size_t service_count = serve_bridge ? kServices.size() : 2;
     if (argc != 2 && !serve_opcode) {
-        std::cerr << "Usage: " << argv[0] << " <service.json> [request-body-offset]\n";
+        std::cerr << "Usage: " << argv[0] << " <service.json> [request-body-offset|bridge]\n";
         return 2;
     }
     std::signal(SIGINT, stop_handler);
@@ -125,7 +127,8 @@ int main(int argc, char** argv)
     }
     std::cout << "SERVER registered\n";
 
-    std::array<int, kServices.size()> service_ids{-1, -1};
+    std::array<int, kServices.size()> service_ids{};
+    service_ids.fill(-1);
     int opcode_service_id = -1;
     std::array<PendingRequest, kServices.size()> pending{};
     bool started = false;
@@ -134,7 +137,7 @@ int main(int argc, char** argv)
         const int asset_event = hakoniwa_asset_get_event(kAsset);
         if (asset_event == 1) {
             if (!hakoniwa_asset_is_pdu_created()) return 1;
-            for (std::size_t i = 0; i < kServices.size(); ++i) {
+            for (std::size_t i = 0; i < service_count; ++i) {
                 service_ids[i] = hako_asset_service_server_create(kAsset, kServices[i]);
                 if (service_ids[i] < 0) return 1;
                 pending[i] = {};
@@ -169,13 +172,14 @@ int main(int argc, char** argv)
         }
 
         const hako_time_t world_time = hakoniwa_asset_get_worldtime();
-        for (std::size_t i = 0; i < service_ids.size(); ++i) {
+        for (std::size_t i = 0; i < service_count; ++i) {
+            const Hako_int64 bias = serve_bridge ? static_cast<Hako_int64>(i) * 1000 : 0;
             const int event = hako_asset_service_server_poll(service_ids[i]);
             if (event == HAKO_SERVICE_SERVER_API_REQUEST_IN) {
                 if (!receive_request(service_ids[i], pending[i], world_time)) return 1;
             } else if (event == HAKO_SERVICE_SERVER_API_REQUEST_CANCEL) {
                 if (!pending[i].active ||
-                    !send_response(service_ids[i], pending[i], HAKO_SERVICE_API_RESULT_CODE_CANCELED)) {
+                    !send_response(service_ids[i], pending[i], HAKO_SERVICE_API_RESULT_CODE_CANCELED, bias)) {
                     return 1;
                 }
                 pending[i] = {};
@@ -186,13 +190,13 @@ int main(int argc, char** argv)
             if (!pending[i].active) continue;
             if (pending[i].body.a == kNeverRequest) continue;
             if (pending[i].body.a == kDelayedRequest &&
-                world_time < pending[i].received_at + kDelayUsec) {
+                world_time < pending[i].received_at + (serve_bridge ? 1'000'000 : kDelayUsec)) {
                 continue;
             }
             const int result = pending[i].body.a == kInvalidRequest
                 ? HAKO_SERVICE_API_RESULT_CODE_INVALID
                 : HAKO_SERVICE_API_RESULT_CODE_OK;
-            if (!send_response(service_ids[i], pending[i], result)) return 1;
+            if (!send_response(service_ids[i], pending[i], result, bias)) return 1;
             pending[i] = {};
         }
         if (serve_opcode && !poll_opcode_service(opcode_service_id)) return 1;

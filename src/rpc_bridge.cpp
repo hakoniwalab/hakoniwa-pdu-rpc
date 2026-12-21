@@ -33,13 +33,22 @@ bool replace_header(PduData& pdu, Header& header)
 } // namespace
 
 RpcBridge::RpcBridge(IRpcServerEndpoint& server, IRpcClientEndpoint& client)
-    : server_(server), client_(client)
+    : server_(&server), client_(client)
+{
+}
+
+RpcBridge::RpcBridge(RpcServicesMuxServer& server, IRpcClientEndpoint& client, std::size_t max_pending)
+    : mux_server_(&server), client_(client), max_pending_(max_pending)
 {
 }
 
 void RpcBridge::poll()
 {
-    receive_request();
+    if (server_) {
+        RpcRequest request{};
+        const auto event = server_->poll(request);
+        receive(event, {0, std::move(request)});
+    }
     if (outgoing_id_) receive_response();
     if (!outgoing_id_ && !pending_.empty()) forward_request();
     if (outgoing_id_) {
@@ -50,21 +59,24 @@ void RpcBridge::poll()
     }
 }
 
-void RpcBridge::receive_request()
+void RpcBridge::receive(ServerEventType event, RpcMuxRequest request)
 {
-    RpcRequest request{};
-    const auto event = server_.poll(request);
     if (event == ServerEventType::NONE) return;
 
+    const auto& header = request.request.header;
     const auto found = std::find_if(pending_.begin(), pending_.end(), [&](const auto& pending) {
-        return pending.request.header.client_name == request.header.client_name;
+        return pending.incoming.connection_id == request.connection_id
+            && pending.incoming.request.header.client_name == header.client_name;
     });
     if (event == ServerEventType::REQUEST_CANCEL) {
-        if (found != pending_.end() && found->request.header.request_id == request.header.request_id) {
+        if (found != pending_.end() && found->incoming.request.header.request_id == header.request_id) {
             found->cancel_requested = true;
         }
     } else if (found != pending_.end()) {
-        reply_with_error(request.header, HAKO_SERVICE_RESULT_CODE_BUSY);
+        reply_with_error(request, HAKO_SERVICE_RESULT_CODE_BUSY, HAKO_SERVICE_STATUS_DOING);
+    } else if (max_pending_ > 0 && pending_.size() >= max_pending_) {
+        // This request was admitted by its session's server, so finish it and release that state.
+        reply_with_error(request, HAKO_SERVICE_RESULT_CODE_BUSY);
     } else {
         pending_.push_back({std::move(request)});
     }
@@ -72,7 +84,8 @@ void RpcBridge::receive_request()
 
 void RpcBridge::forward_request()
 {
-    auto& request = pending_.front().request;
+    auto& incoming = pending_.front().incoming;
+    auto& request = incoming.request;
     PduData header_buffer;
     HakoCpp_ServiceRequestHeader outgoing{};
     client_.create_request_buffer(HAKO_SERVICE_OPERATION_CODE_REQUEST, false, header_buffer);
@@ -84,7 +97,7 @@ void RpcBridge::forward_request()
         request.pdu.clear();
         return;
     }
-    reply_with_error(request.header, HAKO_SERVICE_RESULT_CODE_ERROR);
+    reply_with_error(incoming, HAKO_SERVICE_RESULT_CODE_ERROR);
     pending_.pop_front();
 }
 
@@ -98,28 +111,41 @@ void RpcBridge::receive_response()
         || header.service_name != client_.get_service_name() || is_interim_response(header.status, header.result_code)) return;
 
     const auto& active = pending_.front();
-    const auto& original = active.request.header;
+    const auto& original = active.incoming.request.header;
     header.request_id = original.request_id;
     header.client_name = original.client_name;
     header.service_name = original.service_name;
     if (!replace_header<Hako_ServiceResponseHeader, ResponseHeader>(response.pdu, header)) {
-        reply_with_error(original, HAKO_SERVICE_RESULT_CODE_ERROR);
-    } else if (active.cancel_requested && header.result_code == HAKO_SERVICE_RESULT_CODE_CANCELED) {
-        server_.send_cancel_reply(original.client_name, response.pdu);
+        reply_with_error(active.incoming, HAKO_SERVICE_RESULT_CODE_ERROR);
     } else {
-        server_.send_reply(original.client_name, response.pdu);
+        send_reply(active.incoming, response.pdu,
+                   active.cancel_requested && header.result_code == HAKO_SERVICE_RESULT_CODE_CANCELED);
     }
     pending_.pop_front();
     outgoing_id_.reset();
 }
 
-void RpcBridge::reply_with_error(const HakoCpp_ServiceRequestHeader& request, Hako_int32 result)
+void RpcBridge::send_reply(const RpcMuxRequest& request, const PduData& pdu, bool canceled)
+{
+    if (mux_server_) {
+        if (canceled) mux_server_->send_cancel_reply(request, pdu);
+        else mux_server_->send_reply(request, pdu);
+    } else if (canceled) {
+        server_->send_cancel_reply(request.request.header.client_name, pdu);
+    } else {
+        server_->send_reply(request.request.header.client_name, pdu);
+    }
+}
+
+void RpcBridge::reply_with_error(const RpcMuxRequest& request, Hako_int32 result, Hako_uint8 status)
 {
     PduData reply;
-    const auto status = result == HAKO_SERVICE_RESULT_CODE_BUSY
-        ? HAKO_SERVICE_STATUS_DOING : HAKO_SERVICE_STATUS_ERROR;
-    server_.create_reply_buffer(request, status, result, reply);
-    server_.send_reply(request.client_name, reply);
+    if (mux_server_) {
+        if (!mux_server_->create_reply_buffer(request, status, result, reply)) return;
+    } else {
+        server_->create_reply_buffer(request.request.header, status, result, reply);
+    }
+    send_reply(request, reply, false);
 }
 
 } // namespace hakoniwa::pdu::rpc

@@ -60,9 +60,8 @@ public:
 
     void send_cancel_reply(std::string client_name, const PduData& pdu) override;
     void clear_pending_requests() override;
-    static void clear_all_instances() {
-        instances_.clear();
-    }
+    // Kept for API compatibility; endpoint instances are owned by their RPC server.
+    static void clear_all_instances() {}
 
 protected:
     void put_pending_request(const hakoniwa::pdu::PduKey& pdu_key, const PduData& pdu_data) {
@@ -91,10 +90,6 @@ private:
     hako::pdu::PduConvertor<HakoCpp_ServiceRequestHeader, hako::pdu::msgs::hako_srv_msgs::ServiceRequestHeader> convertor_request_;
     hako::pdu::PduConvertor<HakoCpp_ServiceResponseHeader, hako::pdu::msgs::hako_srv_msgs::ServiceResponseHeader> convertor_response_;
     
-    static void pdu_recv_callback(const hakoniwa::pdu::PduResolvedKey& pdu_key, std::span<const std::byte> data);
-    static std::vector<std::shared_ptr<RpcServerEndpointImpl>> instances_;
-
-
     void reject_request(HakoCpp_ServiceRequestHeader header, Hako_int32 result_code);
     void send_pdu(const std::string& client_name, const PduData& pdu);
 
