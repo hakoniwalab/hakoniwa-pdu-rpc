@@ -27,8 +27,8 @@ private:
     void receive_response();
     void forward_request();
     void send_reply(const RpcMuxRequest& request, const PduData& pdu, bool canceled);
-    void reply_with_error(const RpcMuxRequest& request, Hako_int32 result,
-                          Hako_uint8 status = HAKO_SERVICE_STATUS_ERROR);
+    void reply_with_result(const RpcMuxRequest& request, Hako_int32 result,
+                           Hako_uint8 status = HAKO_SERVICE_STATUS_ERROR);
 
     IRpcServerEndpoint* server_ = nullptr;
     RpcServicesMuxServer* mux_server_ = nullptr;

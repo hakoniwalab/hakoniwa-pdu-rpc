@@ -230,11 +230,19 @@ use the same logical client name and request ID. The bridge retains at most
 `expected_clients` × the number of configured incoming client slots per
 service (or its dynamic client limit), including the one request currently
 forwarded to Core. A further request receives a terminal `ERROR / BUSY` reply.
+A request canceled before forwarding is removed from this queue immediately
+and the bridge returns a terminal `DONE / CANCELED` reply to its session.
 A disconnected session cannot receive a reply, even if a new connection uses
 the same client name and request ID. Requests already admitted by the bridge
-remain queued or in progress until Core completes them or a forwarded cancel
-finishes; disconnecting alone does not cancel an operation. Other services
+remain queued or in progress until a cancellation or Core completion;
+disconnecting alone does not cancel an operation. Other services
 have independent queues and can continue while a service is busy.
+
+The receive callbacks in `RpcServerEndpointImpl` maintain a separate queue of
+incoming frames awaiting RPC polling. Its size is currently unbounded. The
+bridge limit applies to admitted requests after the RPC server emits a request
+event. Handling sustained ingress overload, including preserving cancel
+delivery while applying backpressure, remains a separate transport concern.
 
 The reverse direction (shm in, tcp out) uses the same wiring with the two sides
 swapped, once the shm server endpoint exists (S5 in §10). The bridge itself knows no protocol and no
@@ -247,11 +255,11 @@ only paces itself. It applies the forwarding rules:
 
 | Rule | Bridge behaviour |
 |---|---|
-| One request in, one request out | every request admitted by the bridge is forwarded once to the client side; new requests that exceed the mux queue limit receive BUSY |
+| One request in, one request out | an admitted request is forwarded once unless canceled before dispatch; new requests that exceed the mux queue limit receive BUSY |
 | Request identity | the bridge keeps the mapping from the incoming request to the outgoing one and sends the reply back to the right caller |
-| Cancel | a cancel received on the server side is forwarded; the cancel result goes back as DONE / CANCELED |
+| Cancel | a queued request is removed and answered locally with DONE / CANCELED; cancellation of a dispatched request is forwarded to the client side |
 | One outstanding request per client | a second request while one is in progress is answered BUSY on the server side, not forwarded |
-| Timeouts | owned by the original caller, in the caller's clock (real time for ROS). The bridge **never times out on its own** and forwards requests to the other side **with no deadline**; passing the caller's timeout on would mix clocks (a real-time 2 s would become 2 s of Hakoniwa time on the shm side). When the caller times out it sends a cancel, which the bridge forwards |
+| Timeouts | owned by the original caller, in the caller's clock (real time for ROS). The bridge **never times out on its own** and forwards requests to the other side **with no deadline**; passing the caller's timeout on would mix clocks (a real-time 2 s would become 2 s of Hakoniwa time on the shm side). A cancel from the caller completes locally for a queued request or is forwarded for a dispatched request |
 | Interim replies (BUSY, progress) | never end a request (hakoniwa-core-pro#123) |
 
 With `HAKO_PDU_RPC_ENABLE_SHM=ON` and tests enabled, run the TCP/SHM

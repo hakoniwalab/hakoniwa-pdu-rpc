@@ -214,6 +214,33 @@ void run(const fs::path& directory, bool shared)
     if (shared) clients[1]->expect_add(services[0], queued, 42);
     std::cout << "PASS independent service, cancel, queued request\n";
 
+    if (shared) {
+        // A is executing in Core. B must be canceled locally while it is waiting for A.
+        const auto active = clients[0]->add(services[0], -1000, 33);
+        wait_for_server(directory / "server.log", "SERVER request a=-1000 b=33");
+        const auto canceled = clients[1]->add(services[0], 54321, 12345);
+        const auto probe = clients[1]->opcode(1);
+        clients[1]->expect_opcode(probe, 1);
+        clients[1]->cancel(services[0]);
+        const auto reply = clients[1]->wait(services[0], canceled, ClientEventType::RESPONSE_CANCEL);
+        require(reply.header.status == HAKO_SERVICE_STATUS_DONE
+                && reply.header.result_code == HAKO_SERVICE_RESULT_CODE_CANCELED,
+                "queued request must complete locally as DONE / CANCELED");
+
+        // The canceled session is reusable even before the active request has completed.
+        const auto reuse = clients[1]->add(services[0], 5, 27);
+        clients[0]->cancel(services[0]);
+        clients[0]->expect_add(services[0], active, -967, true);
+        clients[1]->expect_add(services[0], reuse, 32);
+        std::ifstream log(directory / "server.log");
+        require(log.is_open(), "Core server log unavailable");
+        for (std::string line; std::getline(log, line);) {
+            require(line.find("SERVER request a=54321 b=12345") == std::string::npos,
+                    "canceled queued request reached Core");
+        }
+        std::cout << "PASS queued cancellation without executing in Core\n";
+    }
+
     std::vector<std::unique_ptr<TcpClient>> disconnected;
     const auto reconnect = [&](std::size_t index) {
         clients[index]->stop();
