@@ -303,6 +303,70 @@ TEST_F(RpcBridgeTest, ForwardsOnlyMatchingCancelAndRoutesCanceledReply)
     EXPECT_EQ(client.calls.size(), 2u);
 }
 
+TEST_F(RpcBridgeTest, CancelsQueuedRequestWithoutForwardingIt)
+{
+    server.request("First", 17);
+    bridge.poll();
+    server.request("Second", 18);
+    bridge.poll();
+    ASSERT_EQ(client.calls.size(), 1u);
+
+    server.request("Second", 19, true);
+    bridge.poll();
+    EXPECT_TRUE(server.replies.empty());
+    server.request("Second", 18, true);
+    bridge.poll();
+    ASSERT_EQ(server.replies.size(), 1u);
+    EXPECT_TRUE(server.replies[0].cancel);
+    EXPECT_EQ(server.replies[0].header.client_name, "Second");
+    EXPECT_EQ(server.replies[0].header.request_id, 18u);
+    EXPECT_EQ(server.replies[0].header.status, HAKO_SERVICE_STATUS_DONE);
+    EXPECT_EQ(server.replies[0].header.result_code, HAKO_SERVICE_RESULT_CODE_CANCELED);
+    EXPECT_EQ(client.calls.size(), 1u);
+    EXPECT_EQ(client.cancel_attempts, 0u);
+
+    client.reply(101);
+    bridge.poll();
+    ASSERT_EQ(server.replies.size(), 2u);
+    EXPECT_EQ(server.replies[1].header.client_name, "First");
+    EXPECT_EQ(server.replies[1].header.result_code, HAKO_SERVICE_RESULT_CODE_OK);
+    EXPECT_EQ(client.calls.size(), 1u);
+    EXPECT_EQ(client.cancel_attempts, 0u);
+
+    server.request("Second", 19);
+    bridge.poll();
+    ASSERT_EQ(client.calls.size(), 2u);
+    client.reply(102);
+    bridge.poll();
+    ASSERT_EQ(server.replies.size(), 3u);
+    EXPECT_EQ(server.replies[2].header.client_name, "Second");
+    EXPECT_EQ(server.replies[2].header.request_id, 19u);
+    EXPECT_EQ(server.replies[2].header.result_code, HAKO_SERVICE_RESULT_CODE_OK);
+}
+
+TEST_F(RpcBridgeTest, CancelsRequestAdmittedBeforeTheNextPoll)
+{
+    // Mux reception can deliver a request and its cancel before the bridge polls Core.
+    const auto deliver = [&] {
+        RpcRequest incoming;
+        const auto event = server.poll(incoming);
+        bridge.receive(event, {0, std::move(incoming)});
+    };
+    server.request("Original", 17);
+    deliver();
+    server.request("Original", 17, true);
+    deliver();
+    bridge.poll();
+
+    ASSERT_EQ(server.replies.size(), 1u);
+    EXPECT_TRUE(server.replies[0].cancel);
+    EXPECT_EQ(server.replies[0].header.request_id, 17u);
+    EXPECT_EQ(server.replies[0].header.status, HAKO_SERVICE_STATUS_DONE);
+    EXPECT_EQ(server.replies[0].header.result_code, HAKO_SERVICE_RESULT_CODE_CANCELED);
+    EXPECT_TRUE(client.calls.empty());
+    EXPECT_EQ(client.cancel_attempts, 0u);
+}
+
 TEST_F(RpcBridgeTest, KeepsMappingAcrossInterimTimeoutAndStaleEvents)
 {
     server.request("Original", 17);

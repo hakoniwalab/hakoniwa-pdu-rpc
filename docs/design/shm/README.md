@@ -188,13 +188,61 @@ once in `clients[].client_endpoint` (where it calls the real server):
 
 Run it as `rpc-bridge --rpc-config <this file> --node rpc-bridge`. The first
 client entry is the caller (the ROS side, with its request and response channel
-ids); the second is the bridge's own shm client in the §5 form. The tcp side is
-an ordinary pdu-endpoint: the bridge looks `tcp-from-docker` up in the
-`endpoints.json` next to the RPC definition file (`protocol: tcp`,
-`direction: inout`, `role: server`; when a configuration generated for the ROS
-side is reused, add `role: server` to the bridge's tcp endpoint). Core-pro and
-the bridge read the same RPC definition; `maxClients: 1` counts the bridge's one
-registered Core client.
+ids); the second is the bridge's own shm client in the §5 form. The bridge looks
+`tcp-from-docker` up in the `endpoints.json` next to the RPC definition file.
+Core-pro and the bridge read the same RPC definition; `maxClients: 1` counts
+the bridge's one registered Core client.
+
+There are two supported TCP transport layouts:
+
+- A separate ordinary Endpoint per service, with `protocol: tcp`,
+  `direction: inout`, `role: server` and its own `local` port. This preserves
+  the original four-port topology.
+- A shared Endpoint ID and TCP listening port for multiple services. Use the
+  mux transport that the PDU-RPC service config generator emits, for example:
+
+  ```json
+  {
+    "protocol": "tcp",
+    "name": "tcp-from-docker",
+    "direction": "inout",
+    "comm_raw_version": "v2",
+    "local": { "address": "127.0.0.1", "port": 54000 },
+    "expected_clients": 4
+  }
+  ```
+
+  All four `server_endpoints` entries refer to `tcp-from-docker`. The presence
+  of `expected_clients` selects mux reception, including configurations that
+  also specify `role: server`. The bridge
+  creates one `RpcServicesMuxServer` for that endpoint, with a per-session RPC
+  server exposing the services assigned to the listener. Each service still
+  has its own Core SHM client; the listener dispatches on `service_name` and
+  the bridge remembers the original connection, client name and request ID
+  for the reply. The Endpoint dependency must provide
+  `EndpointCommMultiplexer::take_opened_endpoints()` so the RPC server can
+  register callbacks and PDU definitions before incoming bytes are read.
+
+For a shared listener, `expected_clients` bounds the number of active RPC
+connections. An additional connection is closed when all slots are occupied.
+Multiple services can use a single connection, and separate connections can
+use the same logical client name and request ID. The bridge retains at most
+`expected_clients` × the number of configured incoming client slots per
+service (or its dynamic client limit), including the one request currently
+forwarded to Core. A further request receives a terminal `ERROR / BUSY` reply.
+A request canceled before forwarding is removed from this queue immediately
+and the bridge returns a terminal `DONE / CANCELED` reply to its session.
+A disconnected session cannot receive a reply, even if a new connection uses
+the same client name and request ID. Requests already admitted by the bridge
+remain queued or in progress until a cancellation or Core completion;
+disconnecting alone does not cancel an operation. Other services
+have independent queues and can continue while a service is busy.
+
+The receive callbacks in `RpcServerEndpointImpl` maintain a separate queue of
+incoming frames awaiting RPC polling. Its size is currently unbounded. The
+bridge limit applies to admitted requests after the RPC server emits a request
+event. Handling sustained ingress overload, including preserving cancel
+delivery while applying backpressure, remains a separate transport concern.
 
 The reverse direction (shm in, tcp out) uses the same wiring with the two sides
 swapped, once the shm server endpoint exists (S5 in §10). The bridge itself knows no protocol and no
@@ -207,12 +255,19 @@ only paces itself. It applies the forwarding rules:
 
 | Rule | Bridge behaviour |
 |---|---|
-| One request in, one request out | every request received on the server side is forwarded exactly once to the client side; no throttling, merging or dropping |
+| One request in, one request out | an admitted request is forwarded once unless canceled before dispatch; new requests that exceed the mux queue limit receive BUSY |
 | Request identity | the bridge keeps the mapping from the incoming request to the outgoing one and sends the reply back to the right caller |
-| Cancel | a cancel received on the server side is forwarded; the cancel result goes back as DONE / CANCELED |
+| Cancel | a queued request is removed and answered locally with DONE / CANCELED; cancellation of a dispatched request is forwarded to the client side |
 | One outstanding request per client | a second request while one is in progress is answered BUSY on the server side, not forwarded |
-| Timeouts | owned by the original caller, in the caller's clock (real time for ROS). The bridge **never times out on its own** and forwards requests to the other side **with no deadline**; passing the caller's timeout on would mix clocks (a real-time 2 s would become 2 s of Hakoniwa time on the shm side). When the caller times out it sends a cancel, which the bridge forwards |
+| Timeouts | owned by the original caller, in the caller's clock (real time for ROS). The bridge **never times out on its own** and forwards requests to the other side **with no deadline**; passing the caller's timeout on would mix clocks (a real-time 2 s would become 2 s of Hakoniwa time on the shm side). A cancel from the caller completes locally for a queued request or is forwarded for a dispatched request |
 | Interim replies (BUSY, progress) | never end a request (hakoniwa-core-pro#123) |
+
+With `HAKO_PDU_RPC_ENABLE_SHM=ON` and tests enabled, run the TCP/SHM
+integration tests for both layouts:
+
+```sh
+ctest --test-dir build -R 'hakoniwa_pdu_rpc_bridge_.*_integration' --output-on-failure
+```
 
 ## 7. Message mapping
 

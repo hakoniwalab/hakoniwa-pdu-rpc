@@ -105,6 +105,23 @@ if(HAKO_PDU_RPC_ENABLE_SHM AND UNIX)
       $<TARGET_FILE:hakoniwa_pdu_shm_integration_direct_client>
       $<TARGET_FILE_DIR:hakoniwa-core::shakoc> c-api)
   set_tests_properties(hakoniwa_pdu_rpc_c_api_shm_test PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
+
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_executable(hakoniwa_pdu_rpc_bridge_integration_client rpc_bridge_integration_client.cpp)
+  target_link_libraries(hakoniwa_pdu_rpc_bridge_integration_client PRIVATE
+    ${HAKO_PDU_RPC_NATIVE_CONTRACT_LIBRARY} Threads::Threads)
+  foreach(mode IN ITEMS mux four-port four-port-mux)
+    add_test(NAME hakoniwa_pdu_rpc_bridge_${mode}_integration
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/rpc_bridge_transport_integration.py
+        $<TARGET_FILE:hakoniwa_pdu_shm_integration_conductor>
+        $<TARGET_FILE:hakoniwa_pdu_shm_integration_server>
+        $<TARGET_FILE:rpc-bridge>
+        $<TARGET_FILE:hakoniwa_pdu_rpc_bridge_integration_client>
+        $<TARGET_FILE_DIR:hakoniwa-core::shakoc>
+        ${mode})
+    set_tests_properties(hakoniwa_pdu_rpc_bridge_${mode}_integration PROPERTIES
+      TIMEOUT 120 RUN_SERIAL TRUE LABELS "integration;shm;bridge")
+  endforeach()
 endif()
 
 function(hako_pdu_rpc_stage_windows_test_dlls target)

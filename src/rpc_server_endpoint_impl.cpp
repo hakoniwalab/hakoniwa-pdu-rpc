@@ -7,8 +7,6 @@
 
 namespace hakoniwa::pdu::rpc {
 
-std::vector<std::shared_ptr<RpcServerEndpointImpl>> RpcServerEndpointImpl::instances_;
-
 RpcServerEndpointImpl::RpcServerEndpointImpl(
     const std::string& service_name, uint64_t delta_time_usec,
     const std::shared_ptr<hakoniwa::pdu::Endpoint>& endpoint, std::shared_ptr<hakoniwa::time_source::ITimeSource> time_source)
@@ -16,22 +14,13 @@ RpcServerEndpointImpl::RpcServerEndpointImpl(
       endpoint_(endpoint), time_source_(time_source) {
 }
 
-RpcServerEndpointImpl::~RpcServerEndpointImpl() {
-    auto it = std::remove_if(instances_.begin(), instances_.end(),
-        [this](const std::shared_ptr<RpcServerEndpointImpl>& p) {
-            return p.get() == this;
-        });
-    instances_.erase(it, instances_.end());
-}
-
+RpcServerEndpointImpl::~RpcServerEndpointImpl() = default;
 
 bool RpcServerEndpointImpl::initialize(const nlohmann::json& service_config, int pdu_meta_data_size, std::optional<std::string> client_node_id) {
     if (!endpoint_) {
         std::cerr << "ERROR: Endpoint is not initialized." << std::endl;
         return false;
     }
-    instances_.push_back(shared_from_this());
-
     try {
         max_clients_ = service_config["maxClients"].get<size_t>();
         std::string service_name = service_config["name"];
@@ -147,31 +136,6 @@ bool RpcServerEndpointImpl::initialize(const nlohmann::json& service_config, int
 
     return true;
 }
-
-void RpcServerEndpointImpl::pdu_recv_callback(const hakoniwa::pdu::PduResolvedKey& resolved_pdu_key, std::span<const std::byte> data) 
-{
-    //std::cout << "INFO: Received PDU for service: " << resolved_pdu_key.robot << std::endl;
-    //std::cout << " DEBUG: instance count: " << instances_.size() << std::endl;
-    for (const auto& instance : instances_) {
-        // robot_name = service_name
-        if (instance->get_service_name() != resolved_pdu_key.robot) {
-            //std::cout << "INFO: Skipping PDU for service: " << resolved_pdu_key.robot << ", does not match instance service: " << instance->get_service_name() << std::endl;
-            continue;
-        }
-        assert(instance->endpoint_ != nullptr);
-        // channel_Id = client_request_channel_id
-        std::string pdu_name = instance->endpoint_->get_pdu_name(resolved_pdu_key);
-        hakoniwa::pdu::PduKey pdu_key = {resolved_pdu_key.robot, pdu_name};
-        PduData pdu_data = {};
-        pdu_data.resize(data.size());
-        std::memcpy(pdu_data.data(), data.data(), data.size());
-        instance->put_pending_request(pdu_key, pdu_data);
-        //std::cout << "INFO: instance(" << instance->get_service_name() << ")PDU stored for service: " << resolved_pdu_key.robot << std::endl;
-        return;
-    }
-    std::cerr << "WARNING: Received PDU for unknown service: " << resolved_pdu_key.robot << std::endl;
-}
-
 
 ServerEventType RpcServerEndpointImpl::poll(RpcRequest& request) 
 {

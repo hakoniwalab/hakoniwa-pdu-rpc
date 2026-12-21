@@ -11,7 +11,6 @@
 #include <vector>
 #include <map>
 #include <memory>
-#include <filesystem>
 
 namespace hakoniwa::pdu::rpc {
 
@@ -35,10 +34,20 @@ bool RpcServicesServer::initialize_services(
         nullptr, std::move(endpoint), std::move(client_node_id));
 }
 
+bool RpcServicesServer::initialize_services_from_config(
+    std::shared_ptr<hakoniwa::pdu::Endpoint> endpoint,
+    const nlohmann::json& service_config,
+    std::optional<std::string> client_node_id)
+{
+    return initialize_services_impl(
+        nullptr, std::move(endpoint), std::move(client_node_id), &service_config);
+}
+
 bool RpcServicesServer::initialize_services_impl(
     std::shared_ptr<hakoniwa::pdu::EndpointContainer> endpoint_container,
     std::shared_ptr<hakoniwa::pdu::Endpoint> endpoint_override,
-    std::optional<std::string> client_node_id)
+    std::optional<std::string> client_node_id,
+    const nlohmann::json* service_config)
 {
     if (!endpoint_container && !endpoint_override) {
         std::cerr << "ERROR: Endpoint container or endpoint override is required." << std::endl;
@@ -47,23 +56,22 @@ bool RpcServicesServer::initialize_services_impl(
 
     endpoint_container_ = std::move(endpoint_container);
     std::cout << "INFO: Initializing RPC Services Server for node: " << node_id_ << std::endl;
-    std::cout << "INFO: service_config_path: " << service_config_path_ << std::endl;
-    std::filesystem::path file_path(service_config_path_);
-    std::filesystem::path parent_abs = std::filesystem::absolute(file_path.parent_path());
-    std::cout << "INFO: service_config_path parent: " << parent_abs << std::endl;
-    std::ifstream ifs(service_config_path_);
-    if (!ifs.is_open()) {
-        std::cerr << "ERROR: Failed to open service config file: " << service_config_path_ << std::endl;
-        return false;
-    }
-    std::cout << "INFO: Successfully opened service config file." << std::endl;
     nlohmann::json json_config;
-    try {
-        ifs >> json_config;
-    } catch (const nlohmann::json::exception& e) {
-        std::cerr << "ERROR: Failed to parse service config JSON: " << e.what() << std::endl;
-        std::cout.flush();
-        return false;
+    if (service_config) {
+        json_config = *service_config;
+    } else {
+        std::ifstream ifs(service_config_path_);
+        if (!ifs.is_open()) {
+            std::cerr << "ERROR: Failed to open service config file: " << service_config_path_ << std::endl;
+            return false;
+        }
+        try {
+            ifs >> json_config;
+        } catch (const nlohmann::json::exception& e) {
+            std::cerr << "ERROR: Failed to parse service config JSON: " << e.what() << std::endl;
+            std::cout.flush();
+            return false;
+        }
     }
 
     try {
@@ -168,13 +176,6 @@ ServerEventType RpcServicesServer::poll(RpcRequest& request)
 }
 
 void RpcServicesServer::clear_all_instances() {
-    for (auto& endpoint_pair : rpc_endpoints_) {
-        auto& endpoint = endpoint_pair.second;
-        endpoint->clear_pending_requests();
-        auto impl = std::dynamic_pointer_cast<RpcServerEndpointImpl>(endpoint);
-        if (impl) {
-            impl->clear_all_instances();
-        }
-    }
+    stop_all_services();
 }
 } // namespace hakoniwa::pdu::rpc

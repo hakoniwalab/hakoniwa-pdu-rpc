@@ -56,6 +56,9 @@ function(hako_pdu_rpc_configure_target target)
 
   if(HAKO_PDU_RPC_ENABLE_SHM)
     target_compile_definitions(${target} PRIVATE HAKO_PDU_RPC_ENABLE_SHM=1)
+    # Prefer the selected Endpoint headers when the Core prefix also contains an older Endpoint.
+    target_include_directories(${target} PUBLIC
+      "$<BUILD_INTERFACE:$<TARGET_PROPERTY:hakoniwa_pdu_endpoint::hakoniwa_pdu_endpoint,INTERFACE_INCLUDE_DIRECTORIES>>")
     # Resolve both Core APIs here before Endpoint's transitive dependencies.
     target_link_libraries(${target} PRIVATE hakoniwa-core::shakoc)
   endif()

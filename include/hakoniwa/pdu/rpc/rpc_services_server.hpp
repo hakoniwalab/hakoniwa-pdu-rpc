@@ -36,6 +36,11 @@ public:
         std::shared_ptr<hakoniwa::pdu::Endpoint> endpoint,
         std::optional<std::string> client_node_id = std::nullopt);
 
+    bool initialize_services_from_config(
+        std::shared_ptr<hakoniwa::pdu::Endpoint> endpoint,
+        const nlohmann::json& service_config,
+        std::optional<std::string> client_node_id = std::nullopt);
+
     bool start_all_services();
     void stop_all_services();
     void clear_all_instances();
@@ -73,7 +78,8 @@ private:
     bool initialize_services_impl(
         std::shared_ptr<hakoniwa::pdu::EndpointContainer> endpoint_container,
         std::shared_ptr<hakoniwa::pdu::Endpoint> endpoint_override,
-        std::optional<std::string> client_node_id);
+        std::optional<std::string> client_node_id,
+        const nlohmann::json* service_config = nullptr);
 
     //service_name, endpoint
     std::map<std::string, std::shared_ptr<IRpcServerEndpoint>> rpc_endpoints_;
