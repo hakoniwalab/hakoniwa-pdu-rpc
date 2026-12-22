@@ -98,7 +98,15 @@ public:
             if (error != HAKO_PDU_ACTION_OK) {
                 return false;
             }
-            if (hako_pdu_action_mux_server_is_ready(server_) != 0) {
+            // Accepting both sockets can precede the client threads publishing
+            // their connected state. Wait within the original startup deadline.
+            int running0 = 0;
+            int running1 = 0;
+            if (hako_pdu_action_client_is_running(client0_, &running0) != HAKO_PDU_ACTION_OK
+                || hako_pdu_action_client_is_running(client1_, &running1) != HAKO_PDU_ACTION_OK) {
+                return false;
+            }
+            if (running0 && running1 && hako_pdu_action_mux_server_is_ready(server_) != 0) {
                 return true;
             }
             std::this_thread::sleep_for(1ms);
