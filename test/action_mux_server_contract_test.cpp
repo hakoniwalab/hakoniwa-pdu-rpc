@@ -78,6 +78,11 @@ public:
             && container_->stop_all() == HAKO_PDU_ERR_OK;
     }
 
+    bool is_running() const
+    {
+        return started_ && container_->is_running_all();
+    }
+
     action::PduData encode_goal(std::int32_t order)
     {
         action::PduData packet;
@@ -146,12 +151,17 @@ public:
             return false;
         }
         started_ = true;
+        // The fixture has no socket read deadline so an idle peer can wait
+        // while the other client progresses. Event polling has its own limits.
         const auto deadline = std::chrono::steady_clock::now() + 3s;
         while (std::chrono::steady_clock::now() < deadline) {
             std::string ignored_name;
             action::ServerEvent ignored_event;
             (void)server_.poll(ignored_name, ignored_event);
-            if (server_.is_ready()) {
+            // A server can accept a TCP connection before the client's
+            // background connection setup has finished.
+            if (server_.is_ready()
+                && client0_.is_running() && client1_.is_running()) {
                 return true;
             }
             std::this_thread::sleep_for(1ms);
