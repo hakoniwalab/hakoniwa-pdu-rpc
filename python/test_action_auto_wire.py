@@ -15,7 +15,9 @@ sys.path.insert(0, str(ROOT / "hakoniwa-pdu-registry"))
 
 
 def test_loads_fibonacci_action_wire_from_registry_layout() -> None:
-    wire = load_action_wire("sample_action_msgs/Fibonacci")
+    wire = load_action_wire(
+        "sample_action_msgs/Fibonacci", package="pdu.python.sample_action_msgs"
+    )
 
     request = wire.request_packet_type()
     request.body.order = 10
@@ -26,12 +28,17 @@ def test_loads_fibonacci_action_wire_from_registry_layout() -> None:
     response = wire.response_packet_type()
     response.body.sequence = [0, 1, 1]
     encoded_response = wire.response_encode(response)
-    _, _, _, heap_off, total_size = struct.unpack_from(
+    _, _, base_off, heap_off, total_size = struct.unpack_from(
         "<IIIII", encoded_response, 0
     )
-    # Preserve the Registry converter's existing, non-aligned layout.
-    assert heap_off == 52
-    assert total_size == len(encoded_response)
+    # The Registry aligns the 28-byte fixed fields and the 12-byte heap to
+    # 8-byte boundaries, following the 24-byte PDU metadata.
+    assert base_off == 24
+    assert heap_off == 56
+    assert total_size == len(encoded_response) == 72
+    assert encoded_response[base_off + 28:heap_off] == bytes(4)
+    assert encoded_response[heap_off:heap_off + 12] == struct.pack("<3i", 0, 1, 1)
+    assert encoded_response[heap_off + 12:total_size] == bytes(4)
     assert list(wire.response_decode(encoded_response).body.sequence) == [0, 1, 1]
     feedback = wire.feedback_packet_type()
     feedback.body.partial_sequence = [1, 2, 3]
