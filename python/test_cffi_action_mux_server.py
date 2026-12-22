@@ -33,15 +33,15 @@ def goal_id(seed: int) -> bytes:
     return bytes((seed + index) & 0xFF for index in range(16))
 
 
-def wait_ready(server: ActionMuxServer) -> None:
+def wait_ready(server: ActionMuxServer, clients: list[ActionClient]) -> None:
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline:
         result = server.poll()
         assert result.event == ActionServerEvent.NONE
-        if server.is_ready():
+        if server.is_ready() and all(client.is_running() for client in clients):
             return
         time.sleep(0.001)
-    raise AssertionError("Action Mux Server did not accept both clients")
+    raise AssertionError("Action Mux transport did not become ready on both sides")
 
 
 def wait_server(server: ActionMuxServer, expected: ActionServerEvent):
@@ -102,7 +102,7 @@ def test_action_mux_server_routes_two_clients_with_shared_goal_handle_contract()
         server.start()
         for client in clients:
             client.start()
-        wait_ready(server)
+        wait_ready(server, clients)
         assert server.connected_count() == 2
         assert server.expected_count() == 2
 

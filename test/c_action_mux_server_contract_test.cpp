@@ -98,7 +98,16 @@ public:
             if (error != HAKO_PDU_ACTION_OK) {
                 return false;
             }
-            if (hako_pdu_action_mux_server_is_ready(server_) != 0) {
+            int client0_running = 0;
+            int client1_running = 0;
+            if (hako_pdu_action_client_is_running(client0_, &client0_running)
+                    != HAKO_PDU_ACTION_OK
+                || hako_pdu_action_client_is_running(client1_, &client1_running)
+                    != HAKO_PDU_ACTION_OK) {
+                return false;
+            }
+            if (hako_pdu_action_mux_server_is_ready(server_) != 0
+                && client0_running != 0 && client1_running != 0) {
                 return true;
             }
             std::this_thread::sleep_for(1ms);
