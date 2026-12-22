@@ -67,7 +67,14 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          git clone https://github.com/hakoniwalab/hakoniwa-pdu-endpoint.git endpoint
+          for attempt in 1 2 3; do
+            git clone https://github.com/hakoniwalab/hakoniwa-pdu-endpoint.git endpoint && break
+            rm -rf endpoint
+            if [[ "$attempt" == "3" ]]; then
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
           cmake -S endpoint -B endpoint/build \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
@@ -86,7 +93,21 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          git clone https://github.com/hakoniwalab/hakoniwa-pdu-endpoint.git endpoint
+          $cloned = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            git clone https://github.com/hakoniwalab/hakoniwa-pdu-endpoint.git endpoint
+            if ($LASTEXITCODE -eq 0) {
+              $cloned = $true
+              break
+            }
+            Remove-Item -Recurse -Force endpoint -ErrorAction SilentlyContinue
+            if ($attempt -lt 3) {
+              Start-Sleep -Seconds ($attempt * 10)
+            }
+          }
+          if (-not $cloned) {
+            throw "Failed to clone hakoniwa-pdu-endpoint after 3 attempts"
+          }
           cmake -S endpoint -B endpoint/build -A x64 `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows `
@@ -102,25 +123,43 @@ jobs:
           "HAKO_PDU_ENDPOINT_ROOT=$env:GITHUB_WORKSPACE/endpoint-install" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Doctor
+        id: doctor
         run: python tools/hako.py doctor
 
-      - name: Existing C++ basic contracts
-        run: python tools/hako.py test-basic
+      # Each suite configures its own targets in the same Release build.
+      # Continue after a sibling suite fails, but never after setup fails.
+      - name: Run basic contracts and TCP mux
+        if: "!cancelled() && steps.doctor.outcome == 'success'"
+        shell: bash
+        run: |
+          python tools/hako.py test-basic
+          cmake --build build --config Release --target hakoniwa_pdu_rpc_mux_server_test --parallel
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_mux_server_test$"
+          cmake --build build --config Release --target hakoniwa_pdu_rpc_c_api_basic_test --parallel
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_c_api_basic_test$"
+          cmake --build build --config Release --target hakoniwa_pdu_rpc_c_api_mux_server_test --parallel
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_c_api_mux_server_test$"
 
-      - name: Build TCP mux C++ contract
-        run: cmake --build build --config Release --target hakoniwa_pdu_rpc_mux_server_test --parallel
+      - name: Run cancel-race contracts
+        if: "!cancelled() && steps.doctor.outcome == 'success'"
+        shell: bash
+        run: |
+          python tools/hako.py test-cancel-race
+          cmake --build build --config Release --target hakoniwa_pdu_rpc_c_api_cancel_race_test --parallel
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_c_api_cancel_race_test$"
 
-      - name: TCP mux C++ contract
-        run: ctest --test-dir build -C Release --output-on-failure -R "^hakoniwa_pdu_rpc_mux_server_test$"
+      - name: Run infinite-wait contracts
+        if: "!cancelled() && steps.doctor.outcome == 'success'"
+        shell: bash
+        run: |
+          python tools/hako.py test-infinite-wait
+          cmake --build build --config Release --target hakoniwa_pdu_rpc_c_api_infinite_wait_test --parallel
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_c_api_infinite_wait_test$"
 
-      - name: Build C API basic contract
-        run: cmake --build build --config Release --target hakoniwa_pdu_rpc_c_api_basic_test --parallel
-
-      - name: C API basic contracts
-        run: ctest --test-dir build -C Release --output-on-failure -R "^hakoniwa_pdu_rpc_c_api_basic_test$"
-
-      - name: Build TCP mux C API contract
-        run: cmake --build build --config Release --target hakoniwa_pdu_rpc_c_api_mux_server_test --parallel
-
-      - name: TCP mux C API contract
-        run: ctest --test-dir build -C Release --output-on-failure -R "^hakoniwa_pdu_rpc_c_api_mux_server_test$"
+      - name: Run timeout-cancel contracts
+        if: "!cancelled() && steps.doctor.outcome == 'success'"
+        shell: bash
+        run: |
+          python tools/hako.py test-timeout-cancel
+          cmake --build build --config Release --target hakoniwa_pdu_rpc_c_api_timeout_cancel_test --parallel
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_c_api_timeout_cancel_test$"
