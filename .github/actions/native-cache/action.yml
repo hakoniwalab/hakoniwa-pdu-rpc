@@ -1,0 +1,48 @@
+name: Prepare RPC compiler and package caches
+description: Restore only reusable build inputs on hosted runners.
+inputs:
+  flavor:
+    description: Distinguish matrix entries with different compiler inputs.
+    default: release
+runs:
+  using: composite
+  steps:
+    - name: Prepare the vcpkg binary cache
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $cache = Join-Path $env:RUNNER_TEMP "vcpkg-cache"
+        New-Item -ItemType Directory -Force -Path $cache | Out-Null
+        "VCPKG_DEFAULT_BINARY_CACHE=$cache" >> $env:GITHUB_ENV
+        "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_ENV
+        "RUNNER_IMAGE_VERSION=$env:ImageVersion" >> $env:GITHUB_ENV
+
+    # vcpkg install still checks package ABIs and builds any missing ports.
+    - name: Restore vcpkg binaries
+      if: runner.os == 'Windows'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+        key: vcpkg-x64-windows-v1-boost-${{ env.RUNNER_IMAGE_VERSION }}
+        restore-keys: |
+          vcpkg-x64-windows-v1-boost-
+
+    - name: Restore compiler cache
+      if: runner.os != 'Windows'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ccache
+        key: ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.workflow }}-${{ inputs.flavor }}-${{ github.sha }}
+        restore-keys: |
+          ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.workflow }}-${{ inputs.flavor }}-
+
+    - name: Enable ccache for CMake
+      if: runner.os != 'Windows'
+      shell: bash
+      run: |
+        echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+        echo "CCACHE_MAXSIZE=256M" >> "$GITHUB_ENV"
+        echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+        echo "CMAKE_C_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+        echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+        CCACHE_DIR="$RUNNER_TEMP/ccache" ccache --zero-stats
