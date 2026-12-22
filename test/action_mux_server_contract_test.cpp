@@ -72,6 +72,11 @@ public:
         started_ = false;
     }
 
+    bool is_connected() const
+    {
+        return started_ && container_->is_running_all();
+    }
+
     bool disconnect_transport()
     {
         return started_
@@ -151,7 +156,9 @@ public:
             std::string ignored_name;
             action::ServerEvent ignored_event;
             (void)server_.poll(ignored_name, ignored_event);
-            if (server_.is_ready()) {
+            // The server can accept both sockets before the client threads
+            // have marked their transports connected for the first send.
+            if (server_.is_ready() && client0_.is_connected() && client1_.is_connected()) {
                 return true;
             }
             std::this_thread::sleep_for(1ms);
