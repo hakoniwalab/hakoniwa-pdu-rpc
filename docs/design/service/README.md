@@ -100,6 +100,11 @@ before files are written.
   sender/receiver allocation contract.
 - Semantic request heap maps to `pduSize.client.heapSize`; semantic response
   heap maps to `pduSize.server.heapSize`.
+- Registry encoders align the complete heap to an 8-byte boundary. For
+  Service configuration, round `bufferHeap.requestSize` and `responseSize`
+  (or native `heapSize`) up to that boundary, since the buffer capacity is
+  `24 + baseSize + heapSize`. A one-byte heap requires a capacity of 8 bytes,
+  and an empty heap can use 0 bytes.
 - A server endpoint becomes `tcp_mux`; `expected_clients` is the sum of
   `maxClients` for Services using that endpoint.
 
