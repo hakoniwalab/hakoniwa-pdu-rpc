@@ -212,10 +212,9 @@ bool ActionServerEndpointImpl::validate_packet_capacity(
     std::size_t& wire_size_out) const
 {
     wire_size_out = 0;
-    // Packet metadata describes the wire layout. Do not require heap_off to
-    // include the native C struct's trailing ABI padding: Registry converters
-    // in other languages may place the heap immediately after serialized
-    // base fields.
+    // Packet metadata describes the wire layout, including packets from older
+    // Registry converters that placed the heap immediately after the serialized
+    // base fields, before the trailing ABI padding.
     if (!has_valid_packet_prefix(packet, 0)) {
         std::cerr
             << "ERROR: Invalid Action packet layout for type '"

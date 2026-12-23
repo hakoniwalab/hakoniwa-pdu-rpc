@@ -271,7 +271,7 @@ actual_heap_storage_size = metadata.total_size - metadata.heap_off
 actual_heap_storage_size <= align(bufferHeap.<packet kind>)
 ```
 
-Nativeのbuffer factoryが確保するPDU heapは8-byte境界へalignされるため、上限比較にも同じalign規則を適用します。一方、受け取るPDUの`metadata.heap_off`にはNative C構造体のalignmentを強制しません。既存のRegistry converterには、言語ごとのserialized base直後を`heap_off`とするものがあるためです。Action Endpointはmetadataが示す実際のwire配置を正とし、領域の順序、packet範囲、実heap容量を検証します。
+Nativeのbuffer factoryが確保するPDU heapは8-byte境界へalignされるため、上限比較にも同じalign規則を適用します。Registryの[PR #49](https://github.com/hakoniwalab/hakoniwa-pdu-registry/pull/49)以降、生成コンバーターは固定部とヒープ全体の末尾を8-byte境界に揃えます。旧Registry converterがserialized base直後にheapを置いたPDUも受信できるよう、Action Endpointはmetadataが示す実際のwire配置に従って領域の順序、packet範囲、実heap容量を検証します。
 
 上限超過、metadata不整合、または変換時のbuffer不足は送信失敗とし、Action設計で定義するRuntime Errorとして上位レイヤへ通知します。受信側もdecode前に同じ検証を行い、上限を超えるPacketを拒否します。
 
