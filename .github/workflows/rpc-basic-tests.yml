@@ -126,40 +126,44 @@ jobs:
         id: doctor
         run: python tools/hako.py doctor
 
-      # Each suite configures its own targets in the same Release build.
+      # Share the installed Endpoint, but keep each suite's CMake cache and RPC artifacts separate.
       # Continue after a sibling suite fails, but never after setup fails.
       - name: Run basic contracts and TCP mux
         if: "!cancelled() && steps.doctor.outcome == 'success'"
         shell: bash
         run: |
-          python tools/hako.py test-basic
-          cmake --build build --config Release --target hakoniwa_pdu_rpc_mux_server_test --parallel
-          ctest --test-dir build -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_mux_server_test$"
-          cmake --build build --config Release --target hakoniwa_pdu_rpc_c_api_basic_test --parallel
-          ctest --test-dir build -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_c_api_basic_test$"
-          cmake --build build --config Release --target hakoniwa_pdu_rpc_c_api_mux_server_test --parallel
-          ctest --test-dir build -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_c_api_mux_server_test$"
+          build_dir=build-basic
+          python tools/hako.py test-basic --build-dir "$build_dir" --state-dir "$build_dir/.hako"
+          cmake --build "$build_dir" --config Release --target hakoniwa_pdu_rpc_mux_server_test --parallel
+          ctest --test-dir "$build_dir" -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_mux_server_test$"
+          cmake --build "$build_dir" --config Release --target hakoniwa_pdu_rpc_c_api_basic_test --parallel
+          ctest --test-dir "$build_dir" -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_c_api_basic_test$"
+          cmake --build "$build_dir" --config Release --target hakoniwa_pdu_rpc_c_api_mux_server_test --parallel
+          ctest --test-dir "$build_dir" -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_c_api_mux_server_test$"
 
       - name: Run cancel-race contracts
         if: "!cancelled() && steps.doctor.outcome == 'success'"
         shell: bash
         run: |
-          python tools/hako.py test-cancel-race
-          cmake --build build --config Release --target hakoniwa_pdu_rpc_c_api_cancel_race_test --parallel
-          ctest --test-dir build -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_c_api_cancel_race_test$"
+          build_dir=build-cancel-race
+          python tools/hako.py test-cancel-race --build-dir "$build_dir" --state-dir "$build_dir/.hako"
+          cmake --build "$build_dir" --config Release --target hakoniwa_pdu_rpc_c_api_cancel_race_test --parallel
+          ctest --test-dir "$build_dir" -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_c_api_cancel_race_test$"
 
       - name: Run infinite-wait contracts
         if: "!cancelled() && steps.doctor.outcome == 'success'"
         shell: bash
         run: |
-          python tools/hako.py test-infinite-wait
-          cmake --build build --config Release --target hakoniwa_pdu_rpc_c_api_infinite_wait_test --parallel
-          ctest --test-dir build -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_c_api_infinite_wait_test$"
+          build_dir=build-infinite-wait
+          python tools/hako.py test-infinite-wait --build-dir "$build_dir" --state-dir "$build_dir/.hako"
+          cmake --build "$build_dir" --config Release --target hakoniwa_pdu_rpc_c_api_infinite_wait_test --parallel
+          ctest --test-dir "$build_dir" -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_c_api_infinite_wait_test$"
 
       - name: Run timeout-cancel contracts
         if: "!cancelled() && steps.doctor.outcome == 'success'"
         shell: bash
         run: |
-          python tools/hako.py test-timeout-cancel
-          cmake --build build --config Release --target hakoniwa_pdu_rpc_c_api_timeout_cancel_test --parallel
-          ctest --test-dir build -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_c_api_timeout_cancel_test$"
+          build_dir=build-timeout-cancel
+          python tools/hako.py test-timeout-cancel --build-dir "$build_dir" --state-dir "$build_dir/.hako"
+          cmake --build "$build_dir" --config Release --target hakoniwa_pdu_rpc_c_api_timeout_cancel_test --parallel
+          ctest --test-dir "$build_dir" -C Release --output-on-failure --no-tests=error -R "^hakoniwa_pdu_rpc_c_api_timeout_cancel_test$"
