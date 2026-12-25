@@ -89,6 +89,10 @@ jobs:
       - name: Test build manifest and operation contracts
         run: python -m unittest tools/test_hako.py tools/test_hako_operations.py -v
 
+      - name: Test CI retry decisions offline
+        if: matrix.name == 'Ubuntu x64 / default'
+        run: python -m unittest tools/test_retry_macos.py -v
+
       - name: Test configuration generator contracts
         run: python -m unittest tools/test_generate_action_config.py tools/test_generate_service_config.py -v
 
