@@ -48,14 +48,16 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ libboost-dev
+          sudo apt-get install -y cmake g++ libboost-dev ccache
 
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
         shell: bash
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: brew install cmake boost
+        run: brew install cmake boost ccache
+
+      - uses: ./.github/actions/native-cache
 
       - name: Install Windows dependencies
         if: runner.os == 'Windows'
@@ -100,6 +102,11 @@ jobs:
           cmake --build endpoint/build --config Release --target hakoniwa_pdu_endpoint --parallel
           cmake --install endpoint/build --config Release --prefix "$env:GITHUB_WORKSPACE/endpoint-install"
           "HAKO_PDU_ENDPOINT_ROOT=$env:GITHUB_WORKSPACE/endpoint-install" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Show compiler cache statistics
+        if: always() && env.CCACHE_DIR != ''
+        shell: bash
+        run: ccache --show-stats
 
       - name: Doctor
         run: python tools/hako.py doctor
