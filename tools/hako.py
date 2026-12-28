@@ -13,6 +13,10 @@ from typing import Any, Dict, Mapping, Sequence
 
 DEFAULT_MANIFEST = "hakoniwa-build.yaml"
 VALID_BUILD_TYPES = {"Debug", "Release", "RelWithDebInfo", "MinSizeRel"}
+# auto: the host's compiler, and Visual Studio on Windows. zig: Windows without it.
+VALID_TOOLCHAINS = {"auto", "zig"}
+# Core PRO installs the CMake toolchain, into the prefix that it shares with Endpoint.
+ZIG_TOOLCHAIN = Path("share") / "hakoniwa" / "cmake" / "zig" / "zig-windows.cmake"
 
 
 class OperationSpec:
@@ -199,9 +203,12 @@ def load_simple_yaml(path: Path) -> Dict[str, Any]:
 
 
 def _require_exact_keys(
-    value: Mapping[str, Any], required: set[str], location: str
+    value: Mapping[str, Any],
+    required: set[str],
+    location: str,
+    optional: frozenset[str] = frozenset(),
 ) -> None:
-    unknown = sorted(set(value) - required)
+    unknown = sorted(set(value) - required - optional)
     if unknown:
         raise ConfigError(f"unknown key(s) under {location}: {', '.join(unknown)}")
     missing = sorted(required - set(value))
@@ -218,7 +225,9 @@ def resolve_config(raw: Mapping[str, Any]) -> Dict[str, Any]:
     build = raw["build"]
     if not isinstance(build, Mapping):
         raise ConfigError("build must be a mapping")
-    _require_exact_keys(build, {"type", "dir", "install_dir"}, "build")
+    _require_exact_keys(
+        build, {"type", "dir", "install_dir"}, "build", frozenset({"toolchain"})
+    )
     build_type = build["type"]
     if build_type not in VALID_BUILD_TYPES:
         raise ConfigError(
@@ -231,10 +240,22 @@ def resolve_config(raw: Mapping[str, Any]) -> Dict[str, Any]:
     paths = raw["paths"]
     if not isinstance(paths, Mapping):
         raise ConfigError("paths must be a mapping")
-    _require_exact_keys(paths, {"pdu_endpoint_root", "vcpkg_root"}, "paths")
-    for key in ("pdu_endpoint_root", "vcpkg_root"):
-        if not isinstance(paths[key], str):
+    _require_exact_keys(
+        paths,
+        {"pdu_endpoint_root", "vcpkg_root"},
+        "paths",
+        frozenset({"boost_include_dir"}),
+    )
+    boost = paths.get("boost_include_dir", "")
+    for key in ("pdu_endpoint_root", "vcpkg_root", "boost_include_dir"):
+        if not isinstance(paths.get(key, ""), str):
             raise ConfigError(f"paths.{key} must be a string")
+
+    toolchain = build.get("toolchain", "auto")
+    if not isinstance(toolchain, str) or toolchain not in VALID_TOOLCHAINS:
+        raise ConfigError("build.toolchain must be auto or zig")
+    if toolchain == "zig" and not boost:
+        raise ConfigError("build.toolchain=zig requires paths.boost_include_dir")
 
     return {
         "version": 1,
@@ -242,10 +263,12 @@ def resolve_config(raw: Mapping[str, Any]) -> Dict[str, Any]:
             "type": build_type,
             "dir": build["dir"],
             "install_dir": build["install_dir"],
+            "toolchain": toolchain,
         },
         "paths": {
             "pdu_endpoint_root": paths["pdu_endpoint_root"],
             "vcpkg_root": paths["vcpkg_root"],
+            "boost_include_dir": boost,
         },
     }
 
@@ -348,9 +371,11 @@ def format_command(command: Sequence[str]) -> str:
     )
 
 
-def run(command: Sequence[str], *, cwd: Path) -> None:
+def run(
+    command: Sequence[str], *, cwd: Path, env: Mapping[str, str] | None = None
+) -> None:
     print(">", format_command(command))
-    subprocess.run(list(command), cwd=cwd, check=True)
+    subprocess.run(list(command), cwd=cwd, check=True, env=env)
 
 
 class Context:
@@ -385,10 +410,17 @@ class Context:
             cfg["paths"]["pdu_endpoint_root"],
             self.repo_root,
         )
-        self.vcpkg_root, self.vcpkg_source = find_vcpkg_root(
-            args.vcpkg_root,
-            cfg["paths"]["vcpkg_root"],
-            self.repo_root,
+        self.uses_zig = cfg["build"].get("toolchain") == "zig"
+        if self.uses_zig and self.platform_name != "windows":
+            raise ConfigError("build.toolchain=zig is for Windows")
+        self.vcpkg_root, self.vcpkg_source = (
+            (None, "not used")
+            if self.uses_zig
+            else find_vcpkg_root(
+                args.vcpkg_root,
+                cfg["paths"]["vcpkg_root"],
+                self.repo_root,
+            )
         )
         python_venv = getattr(args, "python_venv", None)
         self.python_venv = (
@@ -404,6 +436,48 @@ class Context:
     @property
     def vcpkg_triplet(self) -> str:
         return f"{self.arch}-windows"
+
+    @property
+    def generator_args(self) -> list[str]:
+        """CMake arguments that select the generator."""
+        if self.uses_zig:
+            return ["-G", "Ninja"]
+        if self.platform_name == "windows" and not os.environ.get("CMAKE_GENERATOR"):
+            return ["-A", "ARM64" if self.arch == "arm64" else "x64"]
+        return []
+
+    @property
+    def toolchain_args(self) -> list[str]:
+        """CMake arguments that select the compiler and where Boost comes from."""
+        args = []
+        if self.uses_zig and self.endpoint_root:
+            args += [
+                f"-DCMAKE_TOOLCHAIN_FILE={(self.endpoint_root / ZIG_TOOLCHAIN).as_posix()}",
+                f"-DZIG_DEF_PYTHON={Path(sys.executable).as_posix()}",
+            ]
+        elif self.platform_name == "windows" and self.vcpkg_root:
+            args += [
+                f"-DCMAKE_TOOLCHAIN_FILE={self.vcpkg_root / 'scripts' / 'buildsystems' / 'vcpkg.cmake'}",
+                f"-DVCPKG_TARGET_TRIPLET={self.vcpkg_triplet}",
+            ]
+        boost = self.cfg["paths"].get("boost_include_dir")
+        if boost:
+            args.append(
+                f"-DHAKO_BOOST_INCLUDE_DIR={_path_from(boost, self.repo_root).as_posix()}"
+            )
+        return args
+
+    @property
+    def test_env(self) -> dict[str, str] | None:
+        """With Zig, the DLLs of Endpoint and Core are found through PATH."""
+        if not self.uses_zig or not self.endpoint_root:
+            return None
+        return {
+            **os.environ,
+            "PATH": os.pathsep.join(
+                [str(self.endpoint_root / "bin"), os.environ.get("PATH", "")]
+            ),
+        }
 
     @property
     def venv_python(self) -> Path | None:
@@ -431,7 +505,19 @@ def doctor(ctx: Context) -> list[str]:
             f"path ({ctx.endpoint_source}); set --endpoint-root, "
             "paths.pdu_endpoint_root, or HAKO_PDU_ENDPOINT_ROOT"
         )
-    if ctx.platform_name == "windows":
+    if ctx.uses_zig:
+        for executable in ("zig", "ninja"):
+            if not shutil.which(executable):
+                errors.append(f"build.toolchain=zig: {executable} was not found on PATH")
+        if ctx.endpoint_root and not (ctx.endpoint_root / ZIG_TOOLCHAIN).is_file():
+            errors.append(
+                "build.toolchain=zig: install Core and Endpoint, both built with Zig, "
+                f"into one prefix; not found: {ctx.endpoint_root / ZIG_TOOLCHAIN}"
+            )
+        boost = _path_from(ctx.cfg["paths"]["boost_include_dir"], ctx.repo_root)
+        if not (boost / "boost" / "asio.hpp").is_file():
+            errors.append(f"paths.boost_include_dir does not hold boost/asio.hpp: {boost}")
+    elif ctx.platform_name == "windows":
         toolchain = (
             ctx.vcpkg_root / "scripts" / "buildsystems" / "vcpkg.cmake"
             if ctx.vcpkg_root
@@ -465,7 +551,9 @@ def print_summary(ctx: Context, errors: list[str]) -> None:
         f"({ctx.endpoint_source})"
     )
     print("  Examples       : ON")
-    if ctx.platform_name == "windows":
+    if ctx.uses_zig:
+        print("  Toolchain      : zig")
+    elif ctx.platform_name == "windows":
         print(
             f"  vcpkg          : {ctx.vcpkg_root or 'not resolved'} "
             f"({ctx.vcpkg_source})"
@@ -478,8 +566,7 @@ def print_summary(ctx: Context, errors: list[str]) -> None:
 
 def configure_command(ctx: Context, *, tests: bool) -> list[str]:
     command = ["cmake", "-S", str(ctx.repo_root), "-B", str(ctx.build_dir)]
-    if ctx.platform_name == "windows" and not os.environ.get("CMAKE_GENERATOR"):
-        command.extend(["-A", "ARM64" if ctx.arch == "arm64" else "x64"])
+    command.extend(ctx.generator_args)
     command.extend(
         [
             f"-DCMAKE_BUILD_TYPE={ctx.build_type}",
@@ -494,13 +581,7 @@ def configure_command(ctx: Context, *, tests: bool) -> list[str]:
                 f"-DCMAKE_PREFIX_PATH={ctx.endpoint_root}",
             ]
         )
-    if ctx.platform_name == "windows" and ctx.vcpkg_root:
-        command.extend(
-            [
-                f"-DCMAKE_TOOLCHAIN_FILE={ctx.vcpkg_root / 'scripts' / 'buildsystems' / 'vcpkg.cmake'}",
-                f"-DVCPKG_TARGET_TRIPLET={ctx.vcpkg_triplet}",
-            ]
-        )
+    command.extend(ctx.toolchain_args)
     return command
 
 
@@ -541,6 +622,7 @@ def resolved_record(ctx: Context, operation: str) -> Dict[str, Any]:
             "type": ctx.build_type,
             "dir": str(ctx.build_dir),
             "install_dir": str(ctx.install_dir),
+            "toolchain": ctx.cfg["build"].get("toolchain", "auto"),
         },
         "paths": {
             "pdu_endpoint_root": {
@@ -756,7 +838,11 @@ def write_receipt(ctx: Context) -> Path:
     dependency = _read_dependency_receipt(
         ctx.endpoint_root, "hakoniwa-pdu-endpoint"
     )
-    compiler = _cmake_cache_value(ctx.build_dir, "CMAKE_CXX_COMPILER")
+    compiler = (
+        "zig"
+        if ctx.uses_zig
+        else _cmake_cache_value(ctx.build_dir, "CMAKE_CXX_COMPILER")
+    )
     revision = _command_output(["git", "rev-parse", "HEAD"], ctx.repo_root)
     lines = [
         "schema_version: 1",
@@ -867,6 +953,7 @@ def run_test_target(ctx: Context, spec: OperationSpec) -> None:
             f"^{spec.ctest_name}$",
         ],
         cwd=ctx.repo_root,
+        env=ctx.test_env,
     )
 
 
@@ -907,6 +994,7 @@ def test(ctx: Context) -> None:
             REVIEWED_TEST_REGEX,
         ],
         cwd=ctx.repo_root,
+        env=ctx.test_env,
     )
 
 
@@ -930,15 +1018,8 @@ def package_test(ctx: Context) -> None:
         f"-DCMAKE_BUILD_TYPE={ctx.build_type}",
         f"-DCMAKE_PREFIX_PATH={ctx.install_dir};{ctx.endpoint_root}",
     ]
-    if ctx.platform_name == "windows" and not os.environ.get("CMAKE_GENERATOR"):
-        command.extend(["-A", "ARM64" if ctx.arch == "arm64" else "x64"])
-    if ctx.platform_name == "windows" and ctx.vcpkg_root:
-        command.extend(
-            [
-                f"-DCMAKE_TOOLCHAIN_FILE={ctx.vcpkg_root / 'scripts' / 'buildsystems' / 'vcpkg.cmake'}",
-                f"-DVCPKG_TARGET_TRIPLET={ctx.vcpkg_triplet}",
-            ]
-        )
+    command.extend(ctx.generator_args)
+    command.extend(ctx.toolchain_args)
     run(command, cwd=ctx.repo_root)
     run(
         [

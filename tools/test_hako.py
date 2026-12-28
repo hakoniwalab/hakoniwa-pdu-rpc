@@ -62,10 +62,12 @@ class ManifestTests(unittest.TestCase):
                     "type": "Release",
                     "dir": "build",
                     "install_dir": ".hako/install",
+                    "toolchain": "auto",
                 },
                 "paths": {
                     "pdu_endpoint_root": "",
                     "vcpkg_root": "",
+                    "boost_include_dir": "",
                 },
             },
         )
@@ -389,6 +391,7 @@ class PythonVersionTests(unittest.TestCase):
             write_endpoint_package(endpoint)
             (root / "hakoniwa-pdu-registry" / "pdu" / "types").mkdir(parents=True)
             ctx = SimpleNamespace(
+            uses_zig=False,
                 repo_root=root,
                 endpoint_root=endpoint,
                 endpoint_source="test",
@@ -577,6 +580,94 @@ artifacts:
                 ),
                 artifacts,
             )
+
+
+class ZigToolchainTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.prefix = self.root / "install"
+        write_endpoint_package(self.prefix)
+        self.toolchain = self.prefix / HAKO.ZIG_TOOLCHAIN
+        self.toolchain.parent.mkdir(parents=True)
+        self.toolchain.touch()
+        self.boost = self.root / "boost"
+        (self.boost / "boost").mkdir(parents=True)
+        (self.boost / "boost" / "asio.hpp").touch()
+        (self.root / "hakoniwa-pdu-registry/pdu/types").mkdir(parents=True)
+
+    def config(self, **build):
+        return HAKO.resolve_config(
+            {
+                "version": 1,
+                "build": {"type": "Release", "dir": "build", "install_dir": "out", **build},
+                "paths": {
+                    "pdu_endpoint_root": str(self.prefix),
+                    "vcpkg_root": "",
+                    "boost_include_dir": str(self.boost),
+                },
+            }
+        )
+
+    def context(self, platform_name="windows"):
+        with patch.object(HAKO, "host_platform", return_value=(platform_name, "x64")):
+            return HAKO.Context(
+                make_args(), self.config(toolchain="zig"), self.root / "m.yaml", self.root
+            )
+
+    def test_invalid_selection_is_rejected(self):
+        for value in ("clang", True, 1):
+            with self.subTest(value=value), self.assertRaisesRegex(
+                HAKO.ConfigError, "auto or zig"
+            ):
+                self.config(toolchain=value)
+        with self.assertRaisesRegex(HAKO.ConfigError, "boost_include_dir"):
+            HAKO.resolve_config(
+                {
+                    "version": 1,
+                    "build": {
+                        "type": "Release", "dir": "b", "install_dir": "i", "toolchain": "zig",
+                    },
+                    "paths": {"pdu_endpoint_root": "", "vcpkg_root": ""},
+                }
+            )
+        with self.assertRaisesRegex(HAKO.ConfigError, "for Windows"):
+            self.context("linux")
+
+    def test_configure_uses_zig_instead_of_visual_studio(self):
+        with patch.dict(os.environ, {"VCPKG_ROOT": str(self.root)}):
+            command = HAKO.configure_command(self.context(), tests=False)
+        self.assertEqual(command[command.index("-G") + 1], "Ninja")
+        self.assertNotIn("-A", command)
+        self.assertIn(f"-DCMAKE_TOOLCHAIN_FILE={self.toolchain.as_posix()}", command)
+        self.assertIn(f"-DHAKO_BOOST_INCLUDE_DIR={self.boost.as_posix()}", command)
+        self.assertFalse(any("VCPKG" in item for item in command))
+
+    def test_doctor_names_what_is_missing(self):
+        with patch.object(HAKO.shutil, "which", side_effect=lambda tool: tool):
+            self.assertEqual(HAKO.doctor(self.context()), [])
+        self.toolchain.unlink()
+        (self.boost / "boost" / "asio.hpp").unlink()
+        with patch.object(
+            HAKO.shutil, "which", side_effect=lambda tool: None if tool == "ninja" else tool
+        ):
+            errors = "\n".join(HAKO.doctor(self.context()))
+        for text in ("ninja", "zig-windows.cmake", "boost/asio.hpp"):
+            self.assertIn(text, errors)
+        self.assertNotIn("vcpkg", errors)
+
+    def test_tests_find_the_dlls_of_the_prefix(self):
+        path = self.context().test_env["PATH"].split(os.pathsep)
+        self.assertEqual(path[0], str(self.prefix / "bin"))
+
+    def test_receipt_records_zig(self):
+        ctx = self.context()
+        HAKO.write_resolved(ctx, "install")
+        (ctx.install_dir / "lib/cmake/hakoniwa_pdu_rpc").mkdir(parents=True)
+        with patch.object(HAKO, "_command_output", return_value="revision"):
+            text = HAKO.write_receipt(ctx).read_text(encoding="utf-8")
+        self.assertIn('  toolchain: "zig"\n', text)
 
 
 class StateDirectoryTests(unittest.TestCase):

@@ -281,7 +281,8 @@ incompatible `hakopy` extension importable.
 
 `nlohmann_json` is resolved by the project and is included in the installed package contract.
 
-On Windows, the build driver uses vcpkg when required by Endpoint dependencies.
+On Windows, the build driver uses vcpkg when required by Endpoint dependencies, or
+builds with Zig, without Visual Studio and vcpkg; see [Windows with Zig](#windows-with-zig).
 
 ## Recommended Build Interface: `tools/hako.py`
 
@@ -320,7 +321,10 @@ paths:
 | `paths.pdu_endpoint_root` | `""` | Installed Endpoint package root; empty enables environment/automatic discovery |
 | `paths.vcpkg_root` | `""` | Windows vcpkg root; empty enables environment/automatic discovery |
 
-All keys are required in schema v1. Unknown keys, missing keys, unsupported build types, and invalid value types are rejected before CMake runs.
+| `build.toolchain` | `auto` (may be omitted) | `auto`: the host's compiler, Visual Studio on Windows. `zig`: Windows with Zig |
+| `paths.boost_include_dir` | `""` (may be omitted) | Directory that holds `boost/asio.hpp`; required with `zig` |
+
+The other keys are required in schema v1. Unknown keys, missing keys, unsupported build types, and invalid value types are rejected before CMake runs.
 Relative `build.*` and manifest `paths.*` values are resolved from the repository root. Relative paths supplied explicitly through CLI options retain the existing current-directory-relative behavior.
 
 When `--config` is omitted, `hako.py` always uses the repository-root `hakoniwa-build.yaml`, regardless of the current directory. An explicitly supplied relative path is resolved from the current directory:
@@ -348,6 +352,28 @@ package-test
 ```
 
 Resolved configuration is written to `.hako/resolved-build.yaml`, and the operation-specific CMake arguments are written to `.hako/cmake-args.txt`. Both are generated files.
+
+### Windows with Zig
+
+[Zig](https://ziglang.org) and Ninja, both on PATH, build PDU-RPC without Visual Studio and vcpkg:
+
+```yaml
+version: 1
+
+build:
+  type: Release
+  dir: build
+  install_dir: .hako/install
+  toolchain: zig
+
+paths:
+  pdu_endpoint_root: C:/hakoniwa
+  vcpkg_root: ""
+  boost_include_dir: C:/boost_1_90_0
+```
+
+- `pdu_endpoint_root` is one prefix that holds Core and Endpoint, both built with Zig. Core installs the CMake toolchain file there.
+- C++ programs that link PDU-RPC must be built with Zig too. The C API of `hakoniwa_pdu_rpc.dll`, and the Python binding on it, do not depend on the compiler.
 
 ### Overrides and dependency discovery
 
