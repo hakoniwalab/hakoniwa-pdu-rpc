@@ -453,6 +453,10 @@ class FoundationInstallTests(unittest.TestCase):
             (root / "hakoniwa-pdu-registry" / "pdu" / "types").mkdir(
                 parents=True
             )
+            # doctor asks for vcpkg on Windows.
+            vcpkg = root / "vcpkg"
+            (vcpkg / "scripts" / "buildsystems").mkdir(parents=True)
+            (vcpkg / "scripts" / "buildsystems" / "vcpkg.cmake").touch()
             ctx = HAKO.Context(
                 make_args(
                     endpoint_root=str(endpoint),
@@ -467,7 +471,7 @@ class FoundationInstallTests(unittest.TestCase):
                     },
                     "paths": {
                         "pdu_endpoint_root": "",
-                        "vcpkg_root": "",
+                        "vcpkg_root": str(vcpkg),
                     },
                 },
                 root / "hakoniwa-build.yaml",
