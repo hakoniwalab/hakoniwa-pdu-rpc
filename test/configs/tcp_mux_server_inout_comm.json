@@ -3,7 +3,7 @@
   "name": "tcp_mux_server_inout",
   "direction": "inout",
   "local": {
-    "address": "0.0.0.0",
+    "address": "127.0.0.1",
     "port": 54011
   },
   "expected_clients": 2,
