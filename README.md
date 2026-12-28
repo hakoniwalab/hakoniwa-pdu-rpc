@@ -320,7 +320,6 @@ paths:
 | `build.install_dir` | `.hako/install` | Local install prefix used by `hako.py` |
 | `paths.pdu_endpoint_root` | `""` | Installed Endpoint package root; empty enables environment/automatic discovery |
 | `paths.vcpkg_root` | `""` | Windows vcpkg root; empty enables environment/automatic discovery |
-
 | `build.toolchain` | `auto` (may be omitted) | `auto`: the host's compiler, Visual Studio on Windows. `zig`: Windows with Zig |
 | `paths.boost_include_dir` | `""` (may be omitted) | Directory that holds `boost/asio.hpp`; required with `zig` |
 
